@@ -69,16 +69,40 @@ class KVStoreTest(unittest.TestCase):
     def test_incomplete_utf8_tail_does_not_corrupt_next_record(self):
         db = KVStore(self.path)
         db.set("a", "قيمة")
+        with open(self.path, "rb") as f:
+            good = f.read()
         with open(self.path, "ab") as f:
-            f.write(b'{"op": "set", "key": "b", "value": "\xd9\x85')   # حرف عربي مقطوع
+            f.write(b'{"op": "set", "key": "b", "value": "\xd9')   # حرف عربي مقطوع
 
         again = KVStore(self.path)
         self.assertEqual(again.keys(), ["a"])
+        self.assertEqual(again.get("a"), "قيمة")
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), good)
         again.set("c", 3)                                  # الكتابة الجديدة تُضاف في سطرها
 
         third = KVStore(self.path)
         self.assertEqual(third.keys(), ["a", "c"])
         self.assertEqual(third.get("c"), 3)
+
+    def test_incomplete_first_record_is_dropped_before_append(self):
+        with open(self.path, "wb") as f:
+            f.write(b'{"op": "set", "key": "a", "value":')
+        db = KVStore(self.path)
+        self.assertEqual(db.keys(), [])
+        self.assertEqual(db.read_ops, 0)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), b"")
+
+        db.set("b", 2)
+        again = KVStore(self.path)
+        self.assertEqual(again.keys(), ["b"])
+        self.assertEqual(again.get("b"), 2)
+        self.assertEqual(again.read_ops, 1)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual([json.loads(line) for line in f], [
+                {"op": "set", "key": "b", "value": 2},
+            ])
 
     def test_recovery_is_repeatable(self):
         db = KVStore(self.path)
@@ -105,6 +129,19 @@ class KVStoreTest(unittest.TestCase):
             f.write(b'{"op": "set", "key": "c", "value": 3}\n')
         with self.assertRaises(ValueError):
             KVStore(self.path)
+
+    def test_corrupt_middle_with_incomplete_tail_keeps_log(self):
+        good = b'{"op": "set", "key": "a", "value": 1}\n'
+        corrupt = b'{"op": "set", "key": "b\n'
+        tail = b'{"op": "set", "key": "c", "value":'
+        original = good + corrupt + tail
+        with open(self.path, "wb") as f:
+            f.write(original)
+
+        with self.assertRaises(ValueError):
+            KVStore(self.path)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), original)
 
     def test_empty_and_blank_file(self):
         open(self.path, "wb").close()
